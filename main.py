@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import os
 import re
 
@@ -49,6 +49,9 @@ Table video_snapshots:
 - Фильтры по creator_id применяй через JOIN с videos
 - Таблица videos не содержит video_id (там id). video_id есть только в video_snapshots.
 - Игнорируй лишние слова и обращения пользователя, они не влияют на запрос
+- Если в FROM указан алиас, используй только этот алиас в SELECT/WHERE
+- Для "опубликовано/вышло/опубликованные" используй videos.video_created_at
+- Для итоговых просмотров видео используй videos.views_count (не snapshots)
 
 Примеры:
 Вопрос: Сколько всего видео есть в системе?
@@ -83,6 +86,9 @@ SQL: SELECT COUNT(DISTINCT video_id) FROM video_snapshots WHERE DATE(created_at)
 
 Вопрос: Сколько видео у креатора с id X получили новые просмотры 27 ноября 2025?
 SQL: SELECT COUNT(DISTINCT vs.video_id) FROM video_snapshots vs JOIN videos v ON v.id = vs.video_id WHERE v.creator_id = 'X' AND DATE(vs.created_at) = '2025-11-27' AND vs.delta_views_count > 0;
+
+Вопрос: Какое суммарное количество просмотров набрали все видео, опубликованные в июне 2025 года?
+SQL: SELECT SUM(views_count) FROM videos WHERE DATE(video_created_at) BETWEEN '2025-06-01' AND '2025-06-30';
 """
 
 
@@ -127,6 +133,16 @@ def clean_sql(text: str) -> str:
     if ";" in sql:
         sql = sql.split(";", 1)[0].strip() + ";"
 
+    return sql
+
+
+def normalize_alias_qualifiers(sql: str) -> str:
+    has_vs_alias = re.search(r"(?is)\bfrom\s+video_snapshots\s+vs\b|\bjoin\s+video_snapshots\s+vs\b", sql)
+    has_v_alias = re.search(r"(?is)\bfrom\s+videos\s+v\b|\bjoin\s+videos\s+v\b", sql)
+    if has_vs_alias:
+        sql = re.sub(r"(?is)\bvideo_snapshots\.", "vs.", sql)
+    if has_v_alias:
+        sql = re.sub(r"(?is)\bvideos\.", "v.", sql)
     return sql
 
 
@@ -229,6 +245,7 @@ async def handle(message: types.Message):
 
     try:
         sql = await llm_to_sql(text)
+        sql = normalize_alias_qualifiers(sql)
         debug_mode = os.getenv("DEBUG_SQL", "")
         if debug_mode == "1":
             await message.answer(sql or "0")
@@ -256,7 +273,7 @@ async def handle(message: types.Message):
 async def main():
     token = os.getenv("BOT_TOKEN", "")
     if not token:
-        raise RuntimeError("BOT_TOKEN не указан, лол")
+        raise RuntimeError("BOT_TOKEN не указан")
 
     bot = Bot(token=token)
     dp.startup.register(on_startup)
