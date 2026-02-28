@@ -47,11 +47,19 @@ Table video_snapshots:
 - Никаких других команд
 - Для количества разных видео используй COUNT(DISTINCT video_id)
 - Фильтры по creator_id применяй через JOIN с videos
-- Таблица videos не содержит video_id (там id). video_id есть только в video_snapshots.
-- Игнорируй лишние слова и обращения пользователя, они не влияют на запрос
+- Таблица videos не содержит video_id (там id). video_id есть только в video_snapshots
+- Игнорируй лишние слова и обращения пользователя
 - Если в FROM указан алиас, используй только этот алиас в SELECT/WHERE
-- Для "опубликовано/вышло/опубликованные" используй videos.video_created_at
-- Для итоговых просмотров видео используй videos.views_count (не snapshots)
+- Для "опубликовано/вышло/опубликованные/появилось" используй videos.video_created_at
+- Для итоговой статистики используй только таблицу videos, без JOIN с video_snapshots
+- Для прироста (выросли/прирост за период) используй только delta_* поля из video_snapshots
+- Для периода "за месяц" используй BETWEEN или >=/< по границам месяца
+- Не используй DATE(created_at) IN (...) для месячных и недельных агрегатов
+- Для "первые N часов после публикации" делай JOIN videos v + video_snapshots vs и фильтр:
+- `vs.created_at >= v.video_created_at AND vs.created_at < v.video_created_at + INTERVAL 'N hours'`
+- Не подменяй период месяца выборкой отдельных дат (например, только Saturdays).
+- Для "по итоговой статистике" и "набрали просмотры/лайки/комментарии" используй финальные поля таблицы videos.
+- Для "опубликованные в месяце" фильтруй по videos.video_created_at, а агрегат просмотров/лайков/комментариев бери из videos.
 
 Примеры:
 Вопрос: Сколько всего видео есть в системе?
@@ -60,39 +68,27 @@ SQL: SELECT COUNT(*) FROM videos;
 Вопрос: Сколько видео набрало больше 100000 просмотров?
 SQL: SELECT COUNT(*) FROM videos WHERE views_count > 100000;
 
-Вопрос: На сколько просмотров выросли все видео 28 ноября 2025?
-SQL: SELECT SUM(delta_views_count) FROM video_snapshots WHERE DATE(created_at) = '2025-11-28';
+Вопрос: Сколько видео набрало больше 100 000 просмотров за всё время?
+SQL: SELECT COUNT(*) FROM videos WHERE views_count > 100000;
 
-Вопрос: На сколько просмотров выросли все видео креатора с id X 28 ноября 2025?
-SQL: SELECT SUM(vs.delta_views_count) FROM video_snapshots vs JOIN videos v ON v.id = vs.video_id WHERE v.creator_id = 'X' AND DATE(vs.created_at) = '2025-11-28';
-
-Вопрос: Сколько разных видео получали новые просмотры 27 ноября 2025?
-SQL: SELECT COUNT(DISTINCT video_id) FROM video_snapshots WHERE DATE(created_at) = '2025-11-27' AND delta_views_count > 0;
-
-Вопрос: Сколько видео у креатора с id X вышло с 1 ноября 2025 по 5 ноября 2025 включительно?
-SQL: SELECT COUNT(*) FROM videos WHERE creator_id = 'X' AND DATE(video_created_at) BETWEEN '2025-11-01' AND '2025-11-05';
-
-Вопрос: Сколько видео у креатора с id X вышло?
-SQL: SELECT COUNT(*) FROM videos WHERE creator_id = 'X';
-
-Вопрос: На сколько лайков выросли видео креатора с id X 28 ноября 2025?
-SQL: SELECT SUM(vs.delta_likes_count) FROM video_snapshots vs JOIN videos v ON v.id = vs.video_id WHERE v.creator_id = 'X' AND DATE(vs.created_at) = '2025-11-28';
-
-Вопрос: Сколько видео набрало больше 0 комментариев?
-SQL: SELECT COUNT(*) FROM videos WHERE comments_count > 0;
-
-Вопрос: Сколько видео получили хотя бы 1 жалобу 30 ноября 2025?
-SQL: SELECT COUNT(DISTINCT video_id) FROM video_snapshots WHERE DATE(created_at) = '2025-11-30' AND delta_reports_count > 0;
-
-Вопрос: Сколько видео у креатора с id X получили новые просмотры 27 ноября 2025?
-SQL: SELECT COUNT(DISTINCT vs.video_id) FROM video_snapshots vs JOIN videos v ON v.id = vs.video_id WHERE v.creator_id = 'X' AND DATE(vs.created_at) = '2025-11-27' AND vs.delta_views_count > 0;
+Вопрос: Сколько видео появилось на платформе за май 2025?
+SQL: SELECT COUNT(*) FROM videos WHERE video_created_at >= '2025-05-01' AND video_created_at < '2025-06-01';
 
 Вопрос: Какое суммарное количество просмотров набрали все видео, опубликованные в июне 2025 года?
-SQL: SELECT SUM(views_count) FROM videos WHERE DATE(video_created_at) BETWEEN '2025-06-01' AND '2025-06-30';
+SQL: SELECT SUM(views_count) FROM videos WHERE video_created_at >= '2025-06-01' AND video_created_at < '2025-07-01';
+
+Вопрос: Сколько видео у креатора с id X набрали больше 10000 просмотров по итоговой статистике?
+SQL: SELECT COUNT(*) FROM videos WHERE creator_id = 'X' AND views_count > 10000;
+
+Вопрос: Какой суммарный прирост лайков получили все видео за ноябрь 2025 года?
+SQL: SELECT SUM(delta_likes_count) FROM video_snapshots WHERE DATE(created_at) BETWEEN '2025-11-01' AND '2025-11-30';
+
+Вопрос: Какой суммарный прирост комментариев получили все видео за первые 3 часа после публикации каждого из них?
+SQL: SELECT SUM(vs.delta_comments_count) FROM video_snapshots vs JOIN videos v ON v.id = vs.video_id WHERE vs.created_at >= v.video_created_at AND vs.created_at < v.video_created_at + INTERVAL '3 hours';
 """
 
 
-def build_dsn():
+def build_dsn() -> str:
     host = os.getenv("DB_HOST", "localhost")
     port = int(os.getenv("DB_PORT", "5432"))
     user = os.getenv("DB_USER", "app")
@@ -112,27 +108,28 @@ async def create_pool():
 
 
 def clean_sql(text: str) -> str:
+    raw = text
     sql = text.strip()
+    sql = re.sub(r"(?is)^\W*sql\s*:\s*", "", sql).strip()
 
-    # удаляем префикс "SQL:" до остальных шагов очистки
-    sql = re.sub(r"(?is)^sql\\s*:\\s*", "", sql).strip()
-
-    # если есть fenced-блок берем содержимое первого блока
     if "```" in sql:
         parts = re.split(r"```[a-zA-Z]*", sql, maxsplit=1)
         if len(parts) > 1:
-            after = parts[1]
-            sql = after.split("```", 1)[0].strip()
+            sql = parts[1].split("```", 1)[0].strip()
 
-    # если модель вернула лишний текст извлекаем первый SELECT
-    m = re.search(r"(?is)select\\b.*", sql)
-    if m:
-        sql = m.group(0).strip()
+    match = re.search(r"(?is)select\b.*", sql)
+    if match:
+        sql = match.group(0).strip()
+    else:
+        match = re.search(r"(?is)select\b.*", raw)
+        if match:
+            sql = match.group(0).strip()
 
-    # если несколько запросов оставляем только первый
     if ";" in sql:
         sql = sql.split(";", 1)[0].strip() + ";"
 
+    sql = re.sub(r"[\x00-\x1f\x7f-\x9f\u200b\u200c\u200d\uFEFF]", " ", sql)
+    sql = re.sub(r"\s+", " ", sql).strip()
     return sql
 
 
@@ -146,22 +143,74 @@ def normalize_alias_qualifiers(sql: str) -> str:
     return sql
 
 
-def is_safe_sql(sql: str) -> bool:
-    if not re.match(r"(?is)^select\b", sql.strip()):
-        return False
+def normalize_question(text: str) -> str:
+    text = text.replace("\xa0", " ")
+    return re.sub(r"(?<=\d)\s+(?=\d)", "", text)
 
+
+def month_range_from_text(text: str) -> tuple[str, str] | None:
+    months = {
+        "январь": 1, "января": 1,
+        "февраль": 2, "февраля": 2,
+        "март": 3, "марта": 3,
+        "апрель": 4, "апреля": 4,
+        "май": 5, "мая": 5,
+        "июнь": 6, "июня": 6,
+        "июль": 7, "июля": 7,
+        "август": 8, "августа": 8,
+        "сентябрь": 9, "сентября": 9,
+        "октябрь": 10, "октября": 10,
+        "ноябрь": 11, "ноября": 11,
+        "декабрь": 12, "декабря": 12,
+    }
+    m = re.search(
+        r"\b(январь|января|февраль|февраля|март|марта|апрель|апреля|май|мая|июнь|июня|июль|июля|август|августа|сентябрь|сентября|октябрь|октября|ноябрь|ноября|декабрь|декабря)\s+(\d{4})\b",
+        text.lower(),
+    )
+    if not m:
+        return None
+    month = months[m.group(1)]
+    year = int(m.group(2))
+    if month == 12:
+        next_year, next_month = year + 1, 1
+    else:
+        next_year, next_month = year, month + 1
+    start = f"{year:04d}-{month:02d}-01"
+    end = f"{next_year:04d}-{next_month:02d}-01"
+    return start, end
+
+
+def try_rule_sql(question: str) -> str | None:
+    q = question.lower()
+
+    # Сколько видео появилось/вышло/опубликовано за <месяц> <год>.
+    if "сколько" in q and "видео" in q and ("появ" in q or "выш" in q or "опублик" in q):
+        month_range = month_range_from_text(q)
+        if month_range:
+            start, end = month_range
+            return (
+                "SELECT COUNT(*) FROM videos "
+                f"WHERE video_created_at >= '{start}' AND video_created_at < '{end}';"
+            )
+
+    return None
+
+
+def is_safe_sql(sql: str) -> bool:
+    sql = re.sub(r"[\x00-\x1f\x7f-\x9f\u200b\u200c\u200d\uFEFF]", " ", sql)
+    sql = re.sub(r"\s+", " ", sql).strip()
+
+    if not re.match(r"(?is)^select\b", sql):
+        return False
     if "--" in sql or "/*" in sql:
         return False
-
     if ";" in sql:
         if sql.count(";") > 1:
             return False
         if not sql.rstrip().endswith(";"):
             return False
-
     if re.search(r"(?is)\b(drop|delete|update|insert|alter|create|truncate|grant|revoke)\b", sql):
         return False
-
     return True
 
 
@@ -201,11 +250,9 @@ async def run_query(sql: str) -> int:
 
     if not row or len(row) != 1:
         return 0
-
     value = row[0]
     if value is None:
         return 0
-
     try:
         return int(value)
     except Exception:
@@ -244,21 +291,36 @@ async def handle(message: types.Message):
         return
 
     try:
-        sql = await llm_to_sql(text)
+        normalized_text = normalize_question(text)
+        sql = await llm_to_sql(normalized_text)
         sql = normalize_alias_qualifiers(sql)
+
         debug_mode = os.getenv("DEBUG_SQL", "")
         if debug_mode == "1":
             await message.answer(sql or "0")
             return
 
         if not is_safe_sql(sql):
-            if debug_mode == "2":
-                await message.answer(f"UNSAFE_SQL:\n{sql or '0'}")
+            fallback_sql = try_rule_sql(normalized_text)
+            if fallback_sql and is_safe_sql(fallback_sql):
+                sql = fallback_sql
             else:
-                await message.answer("0")
-            return
+                if debug_mode == "2":
+                    await message.answer(f"UNSAFE_SQL:\n{sql or '0'}")
+                else:
+                    await message.answer("0")
+                return
 
-        result = await run_query(sql)
+        try:
+            result = await run_query(sql)
+        except Exception:
+            fallback_sql = try_rule_sql(normalized_text)
+            if fallback_sql and is_safe_sql(fallback_sql):
+                sql = fallback_sql
+                result = await run_query(sql)
+            else:
+                raise
+
         if debug_mode == "2":
             await message.answer(f"SQL:\n{sql}\nRESULT:\n{result}")
         else:
